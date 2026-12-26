@@ -32,11 +32,3 @@ min_chars   = 350   # After this many characters, break at the next sentence end
 [cleanup]
 # Short blocks containing only these bracketed tags are dropped, e.g. [music]
 noise_tags = [ "music", "cheering", "applause", "screaming", "crying", "snorts" ]
-
-# Text between a start phrase and the end phrase is dropped as a promo break
-promo_start_phrases = [
-    "we're going to step away",
-    "we'll step aside",
-    "we're going to step aside",
-]
-promo_end_phrase = "welcome back"
