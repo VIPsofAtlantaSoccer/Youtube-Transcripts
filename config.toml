@@ -1,0 +1,42 @@
+# Settings for the transcript scripts.
+# Relative paths are relative to this file.
+
+[output]
+dir        = "interviews"
+state_file = "transcript_status.json"   # Saved inside dir
+
+[youtube]
+# Channels, playlists, or single videos to process
+sources = [
+    "https://www.youtube.com/@AtlantaUnited/videos",
+]
+subtitle_languages = [ "en" ]
+
+[filters]
+# Case-insensitive regex. A title must match one include and no exclude.
+# Single quotes keep backslashes literal, e.g. '\bmedia\b'
+include = [ 'Press Conference', 'Interview', 'Announcement', 'media' ]
+exclude = [ 'Highlights' ]
+
+[download]
+sleep_between_seconds = 20
+
+# On HTTP 429, wait retry_wait_seconds * attempt number, then retry
+max_attempts       = 5
+retry_wait_seconds = 15
+
+[paragraphs]
+gap_seconds = 4.0   # A gap this long between captions starts a new paragraph
+min_chars   = 350   # After this many characters, break at the next sentence end
+
+[cleanup]
+# Short blocks containing only these bracketed tags are dropped, e.g. [music]
+noise_tags = [ "music", "cheering", "applause", "screaming", "crying", "snorts" ]
+
+# Text between a start phrase and the end phrase is dropped as a promo break
+promo_start_phrases = [
+    "we're going to step away",
+    "we'll step aside",
+    "we're going to step aside",
+]
+promo_end_phrase = "welcome back"
