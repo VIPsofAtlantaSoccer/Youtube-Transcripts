@@ -6,10 +6,6 @@ dir        = "interviews"
 state_file = "transcript_status.json"   # Saved inside dir
 
 [youtube]
-# Channels, playlists, or single videos to process
-sources = [
-    "https://www.youtube.com/@AtlantaUnited/videos",
-]
 subtitle_languages = [ "en" ]
 
 [filters]

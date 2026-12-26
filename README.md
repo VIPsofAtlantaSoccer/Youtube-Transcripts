@@ -16,4 +16,4 @@ pip install -r requirements.txt
 
 ## Configuration
 
-Settings are in [config.toml](config.toml): video sources, title filters, retry timing, and transcript cleanup rules.
+Settings are in [config.toml](config.toml): caption language, title filters, retry timing, and transcript cleanup rules.
