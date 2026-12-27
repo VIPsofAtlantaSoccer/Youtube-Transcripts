@@ -8,7 +8,8 @@
 #   python Get_Transcripts.py "URL" --filter                                  Only titles that match config.toml
 #   python Get_Transcripts.py                                                 Continue unfinished videos
 #
-# - Progress is saved after every video, so a stopped run can be continued
+# - Unfinished videos are saved in a file, so a stopped run can be continued. It is deleted when none are left
+# - Playlists and channels skip videos that already have a transcript in the output folder
 # - A new URL is processed first, then any unfinished videos from earlier runs
 # - Playlists and channels ask before downloading
 # - --filter has no effect on a single video
@@ -19,6 +20,7 @@ import json
 import re
 import sys
 import time
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -44,38 +46,60 @@ def Configure_Console_Encoding( ) -> None:
 
 
 #---------------------------------------------------------------------------------------------------------------#
-# Load saved progress. An unreadable file is renamed, not deleted
-# Returns state dict
+# Load the unfinished videos from earlier runs. An unreadable file is renamed, not deleted
+# Returns dict of video ID to video dict, in the order they will be downloaded
 #---------------------------------------------------------------------------------------------------------------#
-def Load_State( State_Path : Path ) -> dict[ str, Any ]:
+def Load_Unfinished( State_Path : Path ) -> dict[ str, dict[ str, str ] ]:
 
-    if ( State_Path.exists( ) ):
+    if ( not State_Path.exists( ) ):
+        return { }
 
-        try:
-            State = json.loads( State_Path.read_text( encoding = "utf-8" ) )
-            State[ "Videos" ].values( )
-            return State
+    try:
+        Unfinished = json.loads( State_Path.read_text( encoding = "utf-8" ) )
 
-        except ( ValueError, KeyError, TypeError, AttributeError ):
-            Backup_Path = State_Path.with_suffix( ".corrupt.json" )
-            State_Path.replace( Backup_Path )
-            print( f"[yellow]Could not read saved progress. Starting fresh. Old file: {escape( Backup_Path.name )}[/]" )
+        if ( all( "Title" in Video and "Video_Url" in Video for Video in Unfinished.values( ) ) ):
+            return Unfinished
 
-    return { "Videos": { }, "Source_Url": "", "Last_Updated": "" }
+    except ( ValueError, TypeError, AttributeError ):
+        pass
+
+    Backup_Path = State_Path.with_suffix( ".corrupt.json" )
+    State_Path.replace( Backup_Path )
+    print( f"[yellow]Could not read the unfinished videos. Starting fresh. Old file: {escape( Backup_Path.name )}[/]" )
+
+    return { }
 
 
 #---------------------------------------------------------------------------------------------------------------#
-# Save progress. Writes a temp file first, so a crash can't damage the real one
+# Save the unfinished videos, or delete the file if there are none
+# - Writes a temp file first, so a crash can't damage the real one
 # Returns None
 #---------------------------------------------------------------------------------------------------------------#
-def Save_State( State_Path : Path, State : dict[ str, Any ] ) -> None:
+def Save_Unfinished( State_Path : Path, Unfinished : dict[ str, dict[ str, str ] ] ) -> None:
 
-    State[ "Last_Updated" ] = time.strftime( "%Y-%m-%d %H:%M:%S" )
+    if ( len( Unfinished ) == 0 ):
+        State_Path.unlink( missing_ok = True )
+        return
 
     State_Path.parent.mkdir( parents = True, exist_ok = True )
     Temp_Path = State_Path.with_suffix( ".tmp" )
-    Temp_Path.write_text( json.dumps( State, indent = 2, ensure_ascii = False ), encoding = "utf-8" )
+    Temp_Path.write_text( json.dumps( Unfinished, indent = 2, ensure_ascii = False ), encoding = "utf-8" )
     Temp_Path.replace( State_Path )
+
+
+#---------------------------------------------------------------------------------------------------------------#
+# Read the video link at the top of every transcript in the output folder
+# Returns all the link lines as one string
+#---------------------------------------------------------------------------------------------------------------#
+def Read_Saved_Links( Output_Dir : Path ) -> str:
+
+    Links = [ ]
+
+    for Transcript_Path in Output_Dir.glob( "*.md" ):
+        with Transcript_Path.open( encoding = "utf-8", errors = "replace" ) as File:
+            Links += [ Line for Line in islice( File, 10 ) if ( Line.startswith( "| Link |" ) ) ]
+
+    return "".join( Links )
 
 
 #---------------------------------------------------------------------------------------------------------------#
@@ -119,62 +143,16 @@ def Discover_Videos(
         if ( not Entry or not Entry.get( "id" ) ):
             continue
 
-        if ( Is_Single ):
-            Video_Url = Source_Url
-        else:
-            Video_Url = Entry.get( "url" ) or f"https://www.youtube.com/watch?v={Entry[ 'id' ]}"
-
+        # The plain link always has the video ID in it, which Read_Saved_Links relies on
         Videos.append(
             {
                 "Video_Id": Entry[ "id" ],
                 "Title": Entry.get( "title" ) or "",
-                "Video_Url": Video_Url,
-                "Uploader": Entry.get( "uploader" ) or Entry.get( "channel" ) or "",
-                "Upload_Date": Entry.get( "upload_date" ) or "",
+                "Video_Url": f"https://www.youtube.com/watch?v={Entry[ 'id' ]}",
             }
         )
 
     return Videos, Info if ( Is_Single ) else None
-
-
-#---------------------------------------------------------------------------------------------------------------#
-# Add videos to the saved progress, ahead of everything already there
-# - Being first in the file is what makes them first in line, including after a restart
-# Returns number of new videos added
-#---------------------------------------------------------------------------------------------------------------#
-def Add_Videos_First( State : dict[ str, Any ], Discovered : list[ dict[ str, str ] ] ) -> int:
-
-    Existing = State[ "Videos" ]
-    Videos = { }
-    Added = 0
-
-    for Video in Discovered:
-
-        Video_Id = Video[ "Video_Id" ]
-
-        if ( Video_Id in Existing ):
-            Videos[ Video_Id ] = Existing[ Video_Id ]
-            Videos[ Video_Id ].update( { "Title": Video[ "Title" ], "Video_Url": Video[ "Video_Url" ] } )
-            continue
-
-        if ( Video_Id not in Videos ):
-            Added += 1
-
-        Videos[ Video_Id ] = {
-            **Video,
-            "Transcript_Saved": False,
-            "Status": "Queued",
-            "Attempts": 0,
-            "Last_Error": "",
-            "Last_Attempt_Timestamp": "",
-        }
-
-    for Video_Id, Video in Existing.items( ):
-        Videos.setdefault( Video_Id, Video )
-
-    State[ "Videos" ] = Videos
-
-    return Added
 
 
 #---------------------------------------------------------------------------------------------------------------#
@@ -193,14 +171,15 @@ def Ask_Yes_No( Question : str ) -> bool:
 # Look up a URL and put its videos first in line
 # - Asks first if the URL is a playlist or channel
 # - A single video is always downloaded, even if it was saved before
-# Returns ( False if there is nothing to download, lookup result if the URL is a single video )
+# Returns ( new videos followed by the unfinished ones, lookup result if the URL is a single video )
+# - The first is empty if there is nothing new to download, or the answer was no
 #---------------------------------------------------------------------------------------------------------------#
 def Add_Source(
     Source_Url : str,
     Use_Filter : bool,
-    State : dict[ str, Any ],
+    Unfinished : dict[ str, dict[ str, str ] ],
     Config : dict[ str, Any ]
-) -> tuple[ bool, dict[ str, Any ] | None ]:
+) -> tuple[ dict[ str, dict[ str, str ] ], dict[ str, Any ] | None ]:
 
     print( f"Looking up: {escape( Source_Url )}" )
 
@@ -214,90 +193,81 @@ def Add_Source(
             Discovered = [ Video for Video in Discovered if ( Title_Matches( Video[ "Title" ], Config[ "filters" ] ) ) ]
             print( f"{len( Discovered )} match the title filters" )
 
-        Saved_Ids = { Video_Id for Video_Id, Video in State[ "Videos" ].items( ) if ( Video[ "Transcript_Saved" ] ) }
-        New_Count = sum( Video[ "Video_Id" ] not in Saved_Ids for Video in Discovered )
+        Saved_Links = Read_Saved_Links( Config[ "output" ][ "dir" ] )
+        Found_Count = len( Discovered )
+        Discovered = [ Video for Video in Discovered if ( Video[ "Video_Id" ] not in Saved_Links ) ]
 
-        if ( New_Count < len( Discovered ) ):
-            print( f"{len( Discovered ) - New_Count} already saved" )
+        if ( len( Discovered ) < Found_Count ):
+            print( f"{Found_Count - len( Discovered )} already saved" )
 
-        if ( New_Count == 0 or not Ask_Yes_No( f"Download {New_Count} videos?" ) ):
+        if ( len( Discovered ) == 0 or not Ask_Yes_No( f"Download {len( Discovered )} videos?" ) ):
             print( "Nothing was added" )
-            return False, None
+            return { }, None
 
-    Added = Add_Videos_First( State, Discovered )
-    State[ "Source_Url" ] = Source_Url
+    New_Videos = {
+        Video[ "Video_Id" ]: { "Title": Video[ "Title" ], "Video_Url": Video[ "Video_Url" ], "Last_Error": "" }
+        for Video in Discovered
+    }
 
-    if ( Single_Info is not None ):
-        for Video in Discovered:
-            State[ "Videos" ][ Video[ "Video_Id" ] ][ "Transcript_Saved" ] = False
+    # Order matters: the first video in the file is the first to download, including after a restart
+    Older_Videos = { Video_Id: Video for Video_Id, Video in Unfinished.items( ) if ( Video_Id not in New_Videos ) }
 
-    print( f"New videos added: {Added}" )
-
-    return True, Single_Info
+    return { **New_Videos, **Older_Videos }, Single_Info
 
 
 #---------------------------------------------------------------------------------------------------------------#
-# Download every unfinished video, in order, saving progress as it goes
-# - A video that fails is recorded and skipped. The next run tries it again
+# Download every unfinished video, in order. Each one is taken off the list once it is saved
+# - A video that fails stays on the list, and the next run tries it again
 # - If YouTube is still blocking after the last try, everything stops
 # - Single_Info is the lookup result for a video that was already looked up, if any
 # Returns number of videos that failed
 #---------------------------------------------------------------------------------------------------------------#
 def Process_Videos(
-    State : dict[ str, Any ],
+    Unfinished : dict[ str, dict[ str, str ] ],
     State_Path : Path,
     Config : dict[ str, Any ],
     Single_Info : dict[ str, Any ] | None
 ) -> int:
 
-    Queue = [ Video for Video in State[ "Videos" ].values( ) if ( not Video[ "Transcript_Saved" ] ) ]
+    Total = len( Unfinished )
     Sleep_Seconds = Config[ "download" ][ "sleep_between_seconds" ]
-    Failed = 0
+    Saved = 0
 
-    print( f"ℹ️ {len( State[ 'Videos' ] ) - len( Queue )} already saved, {len( Queue )} remaining" )
+    print( f"ℹ️ {Total} to download" )
 
-    for Index, Video in enumerate( Queue, start = 1 ):
-
-        if ( Index > 1 ):
-            print( f"Waiting {Sleep_Seconds} seconds" )
-            time.sleep( Sleep_Seconds )
-
-        print( f"\n[bold]{Index} of {len( Queue )}: {escape( Video[ 'Title' ] )}[/]" )
-
-        Video[ "Status" ] = "Running"
-        Video[ "Attempts" ] += 1
-        Video[ "Last_Error" ] = ""
-        Video[ "Last_Attempt_Timestamp" ] = time.strftime( "%Y-%m-%d %H:%M:%S" )
-        Save_State( State_Path, State )
+    for Index, ( Video_Id, Video ) in enumerate( list( Unfinished.items( ) ), start = 1 ):
 
         try:
-            Is_Looked_Up = ( Single_Info is not None and Single_Info[ "id" ] == Video[ "Video_Id" ] )
+            if ( Index > 1 ):
+                print( f"Waiting {Sleep_Seconds} seconds" )
+                time.sleep( Sleep_Seconds )
+
+            print( f"\n[bold]{Index} of {Total}: {escape( Video[ 'Title' ] )}[/]" )
+
+            Is_Looked_Up = ( Single_Info is not None and Single_Info[ "id" ] == Video_Id )
             Output_Path = Download_Transcript( Video[ "Video_Url" ], Config, Single_Info if ( Is_Looked_Up ) else None )
-            Video[ "Transcript_Saved" ] = True
-            Video[ "Status" ] = "Saved"
+
+            del Unfinished[ Video_Id ]
+            Saved += 1
             print( f"✅ Saved: {escape( Output_Path.name )}" )
 
         except ( Rate_Limit_Error, KeyboardInterrupt ) as E:
-            Video[ "Status" ] = "Queued"
             Video[ "Last_Error" ] = str( E ) or "Stopped by user"
             print( f"\n❌ {escape( Video[ 'Last_Error' ] )}" )
-            print( f"   Saved: {sum( V[ 'Transcript_Saved' ] for V in State[ 'Videos' ].values( ) )}", end = "" )
-            print( f"   Remaining: {sum( not V[ 'Transcript_Saved' ] for V in State[ 'Videos' ].values( ) )}" )
+            print( f"   Saved: {Saved}   Remaining: {len( Unfinished )}" )
             print( f"   Stopped at: {escape( Video[ 'Title' ] )}" )
             raise
 
         except Exception as E:
-            Failed += 1
-            Video[ "Status" ] = "Failed"
             Video[ "Last_Error" ] = str( E )
             print( f"❌ Failed: {escape( str( E ) )}" )
 
         finally:
-            Save_State( State_Path, State )
+            Save_Unfinished( State_Path, Unfinished )
 
-    print( f"\n✅ Done. Saved: {len( Queue ) - Failed}   Failed: {Failed}" )
+    print( f"\n✅ Done. Saved: {Saved}   Failed: {Total - Saved}" )
 
-    return Failed
+    return Total - Saved
 
 
 #---------------------------------------------------------------------------------------------------------------#
@@ -320,23 +290,23 @@ def main( ) -> int:
 
         Config = Load_Config( )
         State_Path = Config[ "output" ][ "state_file" ]
-        State = Load_State( State_Path )
+        Unfinished = Load_Unfinished( State_Path )
         Single_Info = None
 
         if ( Source_Url ):
             try:
-                Is_Added, Single_Info = Add_Source( Source_Url, Arguments.filter, State, Config )
+                Unfinished, Single_Info = Add_Source( Source_Url, Arguments.filter, Unfinished, Config )
             except ( Rate_Limit_Error, KeyboardInterrupt ) as E:
                 print( f"❌ {escape( str( E ) or 'Stopped by user' )}" )
                 print( "ℹ️ The URL was not added. Run the same command again." )
                 return 3
 
-            if ( not Is_Added ):
+            if ( len( Unfinished ) == 0 ):
                 return 0
 
-            Save_State( State_Path, State )
+            Save_Unfinished( State_Path, Unfinished )
 
-        Failed = Process_Videos( State, State_Path, Config, Single_Info )
+        Failed = Process_Videos( Unfinished, State_Path, Config, Single_Info )
 
         if ( Failed > 0 ):
             print( Continue_Message )

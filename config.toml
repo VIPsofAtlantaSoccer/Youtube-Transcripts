@@ -3,7 +3,7 @@
 
 [output]
 dir        = "interviews"
-state_file = "transcript_status.json"   # Saved inside dir
+state_file = "transcript_status.json"   # Unfinished videos. Saved inside dir, deleted when none are left
 
 [youtube]
 subtitle_languages = [ "en" ]
