@@ -20,8 +20,11 @@ Cue_Time_Re = re.compile(
 Tag_Re = re.compile( r"<[^>]+>" )
 Sentence_End_Re = re.compile( r'[.!?]["\']?$' )
 
-# Put in front of a paragraph when YouTube marks a new speaker with ">>"
-Speaker_Change_Label = "(speaker change): "
+# The space between two sentences. Skips names and titles such as "St. Louis"
+Sentence_Gap_Re = re.compile( r"(?<=[.!?])(?<!\bSt\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\bDr\.)(?<!\bMrs\.)\s+(?=[A-Z])" )
+
+# Put next to the timestamp when YouTube marks a new speaker with ">>"
+Speaker_Change_Label = " (speaker change)"
 
 # Limits carried over from the original script
 Max_Fragment_Words = 12
@@ -150,41 +153,42 @@ def Group_Cues(
         # A caption can hold more than one speaker. Everything after a ">>" is someone new
         for Part_Index, Part in enumerate( re.split( r">>+", Cue[ "Text" ] ) ):
 
-            Part = Part.strip( )
-
             if ( Part_Index > 0 ):
                 Is_Speaker_Change = True
 
-            # The words after a ">>" can also be in the next caption
-            if ( len( Part ) == 0 ):
-                continue
+            # Sentences often end in the middle of a caption, so check each one
+            for Sentence in Sentence_Gap_Re.split( Part.strip( ) ):
 
-            Text = Paragraphs[ -1 ][ "Text" ] if ( len( Paragraphs ) > 0 ) else ""
+                # The words after a ">>" can also be in the next caption
+                if ( len( Sentence ) == 0 ):
+                    continue
 
-            Is_Long_Gap = ( Last_Start is not None and Cue[ "Start_Seconds" ] - Last_Start >= Gap_Seconds )
-            Is_Long_Enough = ( len( Text ) >= Min_Chars and bool( Sentence_End_Re.search( Text ) ) )
-            Is_Too_Long = ( len( Text ) >= Max_Chars )
+                Text = Paragraphs[ -1 ][ "Text" ] if ( len( Paragraphs ) > 0 ) else ""
 
-            if ( len( Text ) == 0 or Is_Speaker_Change or Is_Long_Gap or Is_Long_Enough or Is_Too_Long ):
-                Paragraphs.append(
-                    {
-                        "Timestamp": Cue[ "Timestamp" ],
-                        "Text": Part,
-                        "Is_Speaker_Change": Is_Speaker_Change and len( Paragraphs ) > 0
-                    }
-                )
-            else:
-                Paragraphs[ -1 ][ "Text" ] = Text + " " + Part
+                Is_Long_Gap = ( Last_Start is not None and Cue[ "Start_Seconds" ] - Last_Start >= Gap_Seconds )
+                Is_Long_Enough = ( len( Text ) >= Min_Chars and bool( Sentence_End_Re.search( Text ) ) )
+                Is_Too_Long = ( len( Text ) >= Max_Chars )
 
-            Is_Speaker_Change = False
-            Last_Start = Cue[ "Start_Seconds" ]
+                if ( len( Text ) == 0 or Is_Speaker_Change or Is_Long_Gap or Is_Long_Enough or Is_Too_Long ):
+                    Paragraphs.append(
+                        {
+                            "Timestamp": Cue[ "Timestamp" ],
+                            "Text": Sentence,
+                            "Is_Speaker_Change": Is_Speaker_Change and len( Paragraphs ) > 0
+                        }
+                    )
+                else:
+                    Paragraphs[ -1 ][ "Text" ] = Text + " " + Sentence
+
+                Is_Speaker_Change = False
+                Last_Start = Cue[ "Start_Seconds" ]
 
     return Paragraphs
 
 
 #---------------------------------------------------------------------------------------------------------------#
 # Rejoin sentences that were split only because of a gap between captions
-# - Leaves paragraphs that already reached the maximum length alone
+# - A paragraph at the maximum length only takes back a few leftover words
 # - Never joins two speakers
 # Returns new list of paragraphs
 #---------------------------------------------------------------------------------------------------------------#
@@ -199,15 +203,12 @@ def Merge_Fragments( Paragraphs : list[ dict[ str, Any ] ], Max_Chars : int ) ->
         if ( len( Merged ) > 0 ):
 
             Previous_Text = Merged[ -1 ][ "Text" ]
-            Is_Fragment = (
-                bool( re.match( r"[a-z]", Text ) )
-                or len( Normalize_Words( Text ) ) <= Max_Fragment_Words
-            )
+            Is_Short = ( len( Normalize_Words( Text ) ) <= Max_Fragment_Words )
+            Starts_Lower = bool( re.match( r"[a-z]", Text ) )
 
             if (
-                Is_Fragment
+                ( Is_Short or ( Starts_Lower and len( Previous_Text ) < Max_Chars ) )
                 and not Paragraph[ "Is_Speaker_Change" ]
-                and len( Previous_Text ) < Max_Chars
                 and not Sentence_End_Re.search( Previous_Text )
             ):
                 Merged[ -1 ][ "Text" ] = Previous_Text + " " + Text
@@ -290,9 +291,9 @@ def Build_Transcript(
     for Index, Paragraph in enumerate( Paragraphs ):
 
         if ( Index == 0 or Paragraph[ "Is_Speaker_Change" ] or not Has_Speakers ):
-            Output_Lines += [ "", f"*[{Paragraph[ 'Timestamp' ]}]*" ]
+            Label = Speaker_Change_Label if ( Paragraph[ "Is_Speaker_Change" ] ) else ""
+            Output_Lines += [ "", f"*[{Paragraph[ 'Timestamp' ]}]{Label}*" ]
 
-        Prefix = Speaker_Change_Label if ( Paragraph[ "Is_Speaker_Change" ] ) else ""
-        Output_Lines += [ "", Prefix + Paragraph[ "Text" ] ]
+        Output_Lines += [ "", Paragraph[ "Text" ] ]
 
     return "\n".join( Output_Lines ) + "\n"
