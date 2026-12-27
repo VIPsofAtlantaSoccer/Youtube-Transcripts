@@ -9,6 +9,7 @@ state_file = "transcript_status.json"   # Saved inside dir
 subtitle_languages = [ "en" ]
 
 [filters]
+# Only used when you run Get_Transcripts.py with --filter
 # Case-insensitive regex. A title must match one include and no exclude.
 # Single quotes keep backslashes literal, e.g. '\bmedia\b'
 include = [ 'Press Conference', 'Interview', 'Announcement', 'media' ]

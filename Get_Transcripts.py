@@ -5,11 +5,13 @@
 #   python Get_Transcripts.py "https://www.youtube.com/watch?v=...."          One video
 #   python Get_Transcripts.py "https://www.youtube.com/playlist?list=...."    Playlist
 #   python Get_Transcripts.py "https://www.youtube.com/@AtlantaUnited/videos" Channel
+#   python Get_Transcripts.py "URL" --filter                                  Only titles that match config.toml
 #   python Get_Transcripts.py                                                 Continue unfinished videos
 #
 # - Progress is saved after every video, so a stopped run can be continued
 # - A new URL is processed first, then any unfinished videos from earlier runs
-# - Title filters apply to playlists and channels, not to a single video
+# - Playlists and channels ask before downloading
+# - --filter has no effect on a single video
 #---------------------------------------------------------------------------------------------------------------#
 
 import argparse
@@ -176,24 +178,51 @@ def Add_Videos_First( State : dict[ str, Any ], Discovered : list[ dict[ str, st
 
 
 #---------------------------------------------------------------------------------------------------------------#
+# Ask a yes/no question. Anything but yes counts as no
+# Returns True/False
+#---------------------------------------------------------------------------------------------------------------#
+def Ask_Yes_No( Question : str ) -> bool:
+
+    try:
+        return input( f"{Question} (y/n) " ).strip( ).lower( ) in ( "y", "yes" )
+    except EOFError:
+        return False
+
+
+#---------------------------------------------------------------------------------------------------------------#
 # Look up a URL and put its videos first in line
-# - A single video is always downloaded, even if its title doesn't match or it was saved before
-# Returns the lookup result if the URL is a single video, otherwise None
+# - Asks first if the URL is a playlist or channel
+# - A single video is always downloaded, even if it was saved before
+# Returns ( False if there is nothing to download, lookup result if the URL is a single video )
 #---------------------------------------------------------------------------------------------------------------#
 def Add_Source(
     Source_Url : str,
+    Use_Filter : bool,
     State : dict[ str, Any ],
     Config : dict[ str, Any ]
-) -> dict[ str, Any ] | None:
+) -> tuple[ bool, dict[ str, Any ] | None ]:
 
     print( f"Looking up: {escape( Source_Url )}" )
 
     Discovered, Single_Info = Discover_Videos( Source_Url, Config )
 
     if ( Single_Info is None ):
-        Found = len( Discovered )
-        Discovered = [ Video for Video in Discovered if ( Title_Matches( Video[ "Title" ], Config[ "filters" ] ) ) ]
-        print( f"Found {Found} videos. {len( Discovered )} match the title filters." )
+
+        print( f"Found {len( Discovered )} videos" )
+
+        if ( Use_Filter ):
+            Discovered = [ Video for Video in Discovered if ( Title_Matches( Video[ "Title" ], Config[ "filters" ] ) ) ]
+            print( f"{len( Discovered )} match the title filters" )
+
+        Saved_Ids = { Video_Id for Video_Id, Video in State[ "Videos" ].items( ) if ( Video[ "Transcript_Saved" ] ) }
+        New_Count = sum( Video[ "Video_Id" ] not in Saved_Ids for Video in Discovered )
+
+        if ( New_Count < len( Discovered ) ):
+            print( f"{len( Discovered ) - New_Count} already saved" )
+
+        if ( New_Count == 0 or not Ask_Yes_No( f"Download {New_Count} videos?" ) ):
+            print( "Nothing was added" )
+            return False, None
 
     Added = Add_Videos_First( State, Discovered )
     State[ "Source_Url" ] = Source_Url
@@ -204,7 +233,7 @@ def Add_Source(
 
     print( f"New videos added: {Added}" )
 
-    return Single_Info
+    return True, Single_Info
 
 
 #---------------------------------------------------------------------------------------------------------------#
@@ -281,7 +310,9 @@ def main( ) -> int:
 
     Parser = argparse.ArgumentParser( description = "Download transcripts for a YouTube video, playlist, or channel." )
     Parser.add_argument( "url", nargs = "?", help = "leave out to continue unfinished videos" )
-    Source_Url = Parser.parse_args( ).url
+    Parser.add_argument( "--filter", action = "store_true", help = "only download titles that match config.toml" )
+    Arguments = Parser.parse_args( )
+    Source_Url = Arguments.url
 
     try:
         # Clears leftovers in case the last run was force-quit
@@ -294,11 +325,14 @@ def main( ) -> int:
 
         if ( Source_Url ):
             try:
-                Single_Info = Add_Source( Source_Url, State, Config )
+                Is_Added, Single_Info = Add_Source( Source_Url, Arguments.filter, State, Config )
             except ( Rate_Limit_Error, KeyboardInterrupt ) as E:
                 print( f"❌ {escape( str( E ) or 'Stopped by user' )}" )
                 print( "ℹ️ The URL was not added. Run the same command again." )
                 return 3
+
+            if ( not Is_Added ):
+                return 0
 
             Save_State( State_Path, State )
 
