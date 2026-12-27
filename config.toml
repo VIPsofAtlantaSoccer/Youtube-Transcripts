@@ -15,7 +15,7 @@ include = [ 'Press Conference', 'Interview', 'Announcement', 'media' ]
 exclude = [ 'Highlights' ]
 
 [download]
-sleep_between_seconds = 20
+sleep_between_seconds = 60
 
 # On HTTP 429, wait retry_wait_seconds * attempt number, then retry
 max_attempts       = 5
@@ -24,6 +24,7 @@ retry_wait_seconds = 15
 [paragraphs]
 gap_seconds = 4.0   # A gap this long between captions starts a new paragraph
 min_chars   = 350   # After this many characters, break at the next sentence end
+max_chars   = 800   # After this many characters, break even without a sentence end
 
 [cleanup]
 # Short blocks containing only these bracketed tags are dropped, e.g. [music]

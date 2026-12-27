@@ -95,31 +95,76 @@ def Run_With_Retries( Request : Callable[ [ ], Any ], Max_Attempts : int, Wait_S
 
 
 #---------------------------------------------------------------------------------------------------------------#
-# Find the downloaded caption file, preferring languages in the order they are configured
-# Returns the file path
+# Pick the caption track to download, trying languages in the order they are configured
+# - First choice: captions written by the uploader, including variants such as "en-US"
+# - Second choice: YouTube's automatic captions of the original audio
+# - Last choice: YouTube's translation, preferably from the video's own language rather than a dub
+# Returns ( language code, yt-dlp caption track )
 #---------------------------------------------------------------------------------------------------------------#
-def Find_Caption_File( Folder : Path, Languages : list[ str ] ) -> Path:
+def Choose_Captions( Info : dict[ str, Any ], Languages : list[ str ] ) -> tuple[ str, dict[ str, Any ] ]:
+
+    Written = Info.get( "subtitles" ) or { }
+    Automatic = Info.get( "automatic_captions" ) or { }
 
     for Language in Languages:
-        Caption_Path = Folder / f"captions.{Language}.vtt"
-        if ( Caption_Path.exists( ) ):
-            return Caption_Path
 
-    Caption_Paths = sorted( Folder.glob( "captions.*.vtt" ) )
+        Variants = sorted( Code for Code in Written if ( Code.startswith( f"{Language}-" ) ) )
 
-    if ( len( Caption_Paths ) == 0 ):
-        raise RuntimeError( f"No captions found for: {', '.join( Languages )}" )
+        Choices = [ ( Code, Written.get( Code, [ ] ) ) for Code in [ Language, *Variants ] ]
+        Choices += [ ( Code, Automatic.get( Code, [ ] ) ) for Code in ( f"{Language}-orig", Language ) ]
 
-    return Caption_Paths[ 0 ]
+        for Code, Tracks in Choices:
+            for Track in Tracks:
+                # "tlang" in the link means the track is a translation
+                if ( Track.get( "ext" ) == "vtt" and "tlang=" not in Track.get( "url", "" ) ):
+                    return Code, Track
+
+    for Language in Languages:
+
+        Tracks = [
+            ( Code, Track )
+            for Code, Code_Tracks in Automatic.items( )
+            for Track in Code_Tracks
+            if ( ( Code == Language or Code.startswith( f"{Language}-" ) ) and Track.get( "ext" ) == "vtt" )
+        ]
+
+        if ( len( Tracks ) > 0 ):
+            Video_Language = ( Info.get( "language" ) or "" ).split( "-" )[ 0 ]
+            Is_From_Video = lambda Item: bool( re.search( rf"[?&]lang={Video_Language}\b", Item[ 1 ][ "url" ] ) )
+
+            print( f"[yellow]No original captions for: {Language}. Using YouTube's translation[/]" )
+            return next( filter( Is_From_Video, Tracks ), Tracks[ 0 ] ) if ( Video_Language ) else Tracks[ 0 ]
+
+    raise RuntimeError( f"No captions found for: {', '.join( Languages )}" )
+
+
+#---------------------------------------------------------------------------------------------------------------#
+# Caption settings for yt-dlp. Every video lookup must use these, or the result has no caption links
+# Returns dict of yt-dlp options
+#---------------------------------------------------------------------------------------------------------------#
+def Caption_Options( Config : dict[ str, Any ] ) -> dict[ str, Any ]:
+
+    return {
+        "skip_download": True,
+        "writesubtitles": True,
+        "writeautomaticsub": True,
+        "subtitleslangs": Config[ "youtube" ][ "subtitle_languages" ],
+        "subtitlesformat": "vtt",
+        "noprogress": True,
+    }
 
 
 #---------------------------------------------------------------------------------------------------------------#
 # Download one video's captions, clean them up, and save them as YYYY-MM-DD - Uploader - Title.md
-# - Uses captions written by the uploader if there are any, otherwise YouTube's automatic ones
+# - Pass Info if the video was already looked up, so YouTube isn't asked twice
 # - The video's temp folder is always deleted, even after an error or Ctrl+C
 # Returns the output path
 #---------------------------------------------------------------------------------------------------------------#
-def Download_Transcript( Video_Url : str, Config : dict[ str, Any ] ) -> Path:
+def Download_Transcript(
+    Video_Url : str,
+    Config : dict[ str, Any ],
+    Info : dict[ str, Any ] | None = None
+) -> Path:
 
     Languages = Config[ "youtube" ][ "subtitle_languages" ]
     Max_Attempts = Config[ "download" ][ "max_attempts" ]
@@ -132,24 +177,21 @@ def Download_Transcript( Video_Url : str, Config : dict[ str, Any ] ) -> Path:
 
         Temp_Dir = Path( Temp_Name )
 
-        YDL_Options = {
-            "skip_download": True,
-            "writesubtitles": True,
-            "writeautomaticsub": True,
-            "subtitleslangs": Languages,
-            "subtitlesformat": "vtt",
-            "outtmpl": str( Temp_Dir / "captions.%(ext)s" ),
-            "noprogress": True,
-        }
+        YDL_Options = { **Caption_Options( Config ), "outtmpl": str( Temp_Dir / "captions.%(ext)s" ) }
 
         with yt_dlp.YoutubeDL( YDL_Options ) as YDL:
 
-            Info = Run_With_Retries(
-                lambda: YDL.extract_info( Video_Url, download = False ), Max_Attempts, Wait_Seconds
-            )
+            if ( Info is None ):
+                Info = Run_With_Retries(
+                    lambda: YDL.extract_info( Video_Url, download = False ), Max_Attempts, Wait_Seconds
+                )
+
+            Code, Track = Choose_Captions( Info, Languages )
+            Info[ "requested_subtitles" ] = { Code: Track }
+
             Run_With_Retries( lambda: YDL.process_info( Info ), Max_Attempts, Wait_Seconds )
 
-        Caption_Text = Find_Caption_File( Temp_Dir, Languages ).read_text( encoding = "utf-8", errors = "replace" )
+        Caption_Text = ( Temp_Dir / f"captions.{Code}.vtt" ).read_text( encoding = "utf-8", errors = "replace" )
 
     Title = Clean_Text( Info.get( "title" ) )
     Uploader = Clean_Text( Info.get( "uploader" ) )
