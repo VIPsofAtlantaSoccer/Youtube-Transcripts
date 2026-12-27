@@ -1,4 +1,4 @@
-# VIPs of Atlanta Soccer: Youtube Transcripts
+# Youtube Transcripts
 
 Downloads YouTube captions and turns them into readable Markdown transcripts.
 
@@ -39,11 +39,7 @@ Each video becomes one Markdown file in `interviews/`. The folder is created on 
 
 ```
 YYYY-MM-DD - Channel_Name - Video_Title.md
-```
-
-For example:
-
-```
+# example:
 2026-12-19 - Atlanta_United_FC - The_Journey_to_the_First_Team_Cameron_Dunbar.md
 ```
 
@@ -52,7 +48,7 @@ For example:
 - These characters are removed: `\ / : * ? " < > |`
 - A video with the same date, channel, and title as an existing file replaces it.
 
-### Example
+### Example Transcript
 
 ```markdown
 | Field | Value |
