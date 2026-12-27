@@ -20,6 +20,9 @@ Cue_Time_Re = re.compile(
 Tag_Re = re.compile( r"<[^>]+>" )
 Sentence_End_Re = re.compile( r'[.!?]["\']?$' )
 
+# Put in front of a paragraph when YouTube marks a new speaker with ">>"
+Speaker_Change_Label = "(speaker change): "
+
 # Limits carried over from the original script
 Max_Fragment_Words = 12
 Max_Noise_Words = 6
@@ -129,44 +132,52 @@ def Parse_Cues( Caption_Text : str ) -> list[ dict[ str, Any ] ]:
 # Group captions into paragraphs
 # - Starts a new paragraph on a speaker change (">>"), a long gap, or a sentence end once long enough
 # - Also starts one at the maximum length, for captions that have no punctuation
-# Returns list of dicts with keys: Timestamp, Text
+# Returns list of dicts with keys: Timestamp, Text, Is_Speaker_Change
 #---------------------------------------------------------------------------------------------------------------#
 def Group_Cues(
     Cues : list[ dict[ str, Any ] ],
     Gap_Seconds : float,
     Min_Chars : int,
     Max_Chars : int
-) -> list[ dict[ str, str ] ]:
+) -> list[ dict[ str, Any ] ]:
 
     Paragraphs = [ ]
-    Text = ""
-    Timestamp = ""
+    Is_Speaker_Change = False
     Last_Start = None
 
     for Cue in Cues:
 
-        Cue_Text = Cue[ "Text" ]
-        Is_Speaker_Change = Cue_Text.startswith( ">>" )
+        # A caption can hold more than one speaker. Everything after a ">>" is someone new
+        for Part_Index, Part in enumerate( re.split( r">>+", Cue[ "Text" ] ) ):
 
-        if ( Is_Speaker_Change ):
-            Cue_Text = Cue_Text[ 2: ].strip( )
+            Part = Part.strip( )
 
-        Is_Long_Gap = ( Last_Start is not None and Cue[ "Start_Seconds" ] - Last_Start >= Gap_Seconds )
-        Is_Long_Enough = ( len( Text ) >= Min_Chars and bool( Sentence_End_Re.search( Text ) ) )
-        Is_Too_Long = ( len( Text ) >= Max_Chars )
+            if ( Part_Index > 0 ):
+                Is_Speaker_Change = True
 
-        if ( len( Text ) > 0 and ( Is_Speaker_Change or Is_Long_Gap or Is_Long_Enough or Is_Too_Long ) ):
-            Paragraphs.append( { "Timestamp": Timestamp, "Text": Text } )
-            Text = ""
+            # The words after a ">>" can also be in the next caption
+            if ( len( Part ) == 0 ):
+                continue
 
-        if ( len( Text ) == 0 ):
-            Timestamp = Cue[ "Timestamp" ]
+            Text = Paragraphs[ -1 ][ "Text" ] if ( len( Paragraphs ) > 0 ) else ""
 
-        Text = Collapse_Spaces( Text + " " + Cue_Text )
-        Last_Start = Cue[ "Start_Seconds" ]
+            Is_Long_Gap = ( Last_Start is not None and Cue[ "Start_Seconds" ] - Last_Start >= Gap_Seconds )
+            Is_Long_Enough = ( len( Text ) >= Min_Chars and bool( Sentence_End_Re.search( Text ) ) )
+            Is_Too_Long = ( len( Text ) >= Max_Chars )
 
-    if ( len( Text ) > 0 ):
-        Paragraphs.append( { "Timestamp": Timestamp, "Text": Text } )
+            if ( len( Text ) == 0 or Is_Speaker_Change or Is_Long_Gap or Is_Long_Enough or Is_Too_Long ):
+                Paragraphs.append(
+                    {
+                        "Timestamp": Cue[ "Timestamp" ],
+                        "Text": Part,
+                        "Is_Speaker_Change": Is_Speaker_Change and len( Paragraphs ) > 0
+                    }
+                )
+            else:
+                Paragraphs[ -1 ][ "Text" ] = Text + " " + Part
+
+            Is_Speaker_Change = False
+            Last_Start = Cue[ "Start_Seconds" ]
 
     return Paragraphs
 
@@ -174,9 +185,10 @@ def Group_Cues(
 #---------------------------------------------------------------------------------------------------------------#
 # Rejoin sentences that were split only because of a gap between captions
 # - Leaves paragraphs that already reached the maximum length alone
+# - Never joins two speakers
 # Returns new list of paragraphs
 #---------------------------------------------------------------------------------------------------------------#
-def Merge_Fragments( Paragraphs : list[ dict[ str, str ] ], Max_Chars : int ) -> list[ dict[ str, str ] ]:
+def Merge_Fragments( Paragraphs : list[ dict[ str, Any ] ], Max_Chars : int ) -> list[ dict[ str, Any ] ]:
 
     Merged = [ ]
 
@@ -194,6 +206,7 @@ def Merge_Fragments( Paragraphs : list[ dict[ str, str ] ], Max_Chars : int ) ->
 
             if (
                 Is_Fragment
+                and not Paragraph[ "Is_Speaker_Change" ]
                 and len( Previous_Text ) < Max_Chars
                 and not Sentence_End_Re.search( Previous_Text )
             ):
@@ -231,13 +244,15 @@ def Is_Noise( Text : str, Noise_Tags : list[ str ] ) -> bool:
 # Drop noise blocks
 # Returns new list of paragraphs
 #---------------------------------------------------------------------------------------------------------------#
-def Filter_Paragraphs( Paragraphs : list[ dict[ str, str ] ], Noise_Tags : list[ str ] ) -> list[ dict[ str, str ] ]:
+def Filter_Paragraphs( Paragraphs : list[ dict[ str, Any ] ], Noise_Tags : list[ str ] ) -> list[ dict[ str, Any ] ]:
 
     return [ Paragraph for Paragraph in Paragraphs if ( not Is_Noise( Paragraph[ "Text" ], Noise_Tags ) ) ]
 
 
 #---------------------------------------------------------------------------------------------------------------#
-# Build the finished transcript: a metadata table, then timestamped paragraphs
+# Build the finished transcript: a metadata table, then the paragraphs
+# - Timestamps go at the start and at each speaker change
+# - If the captions don't mark speakers, every paragraph gets one
 # Returns Markdown text
 #---------------------------------------------------------------------------------------------------------------#
 def Build_Transcript(
@@ -270,7 +285,14 @@ def Build_Transcript(
         f"| Link | {Video_Url} |"
     ]
 
-    for Paragraph in Paragraphs:
-        Output_Lines += [ "", f"*[{Paragraph[ 'Timestamp' ]}]*", "", Paragraph[ "Text" ] ]
+    Has_Speakers = any( Paragraph[ "Is_Speaker_Change" ] for Paragraph in Paragraphs )
+
+    for Index, Paragraph in enumerate( Paragraphs ):
+
+        if ( Index == 0 or Paragraph[ "Is_Speaker_Change" ] or not Has_Speakers ):
+            Output_Lines += [ "", f"*[{Paragraph[ 'Timestamp' ]}]*" ]
+
+        Prefix = Speaker_Change_Label if ( Paragraph[ "Is_Speaker_Change" ] ) else ""
+        Output_Lines += [ "", Prefix + Paragraph[ "Text" ] ]
 
     return "\n".join( Output_Lines ) + "\n"
