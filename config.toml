@@ -26,7 +26,3 @@ retry_wait_seconds = 15
 gap_seconds = 4.0   # A gap this long between captions starts a new paragraph
 min_chars   = 350   # After this many characters, break at the next sentence end
 max_chars   = 800   # After this many characters, break even without a sentence end
-
-[cleanup]
-# Short blocks containing only these bracketed tags are dropped, e.g. [music]
-noise_tags = [ "music", "cheering", "applause", "screaming", "crying", "snorts" ]

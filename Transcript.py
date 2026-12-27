@@ -26,10 +26,8 @@ Sentence_Gap_Re = re.compile( r"(?<=[.!?])(?<!\bSt\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\
 # Put next to the timestamp when YouTube marks a new speaker with ">>"
 Speaker_Change_Label = " (speaker change)"
 
-# Limits carried over from the original script
+# A paragraph this short can be a leftover from the one before it
 Max_Fragment_Words = 12
-Max_Noise_Words = 6
-Max_Mixed_Noise_Words = 3
 
 
 #---------------------------------------------------------------------------------------------------------------#
@@ -220,37 +218,6 @@ def Merge_Fragments( Paragraphs : list[ dict[ str, Any ] ], Max_Chars : int ) ->
 
 
 #---------------------------------------------------------------------------------------------------------------#
-# Check for a short block of non-speech, such as "[music]"
-# Returns True/False
-#---------------------------------------------------------------------------------------------------------------#
-def Is_Noise( Text : str, Noise_Tags : list[ str ] ) -> bool:
-
-    Word_Count = len( Normalize_Words( Text ) )
-
-    if ( Word_Count == 0 ):
-        return True
-
-    Matches = [ Tag in Noise_Tags for Tag in re.findall( r"\[([^\]]+)\]", Text.lower( ) ) ]
-
-    if ( len( Matches ) == 0 ):
-        return False
-
-    if ( all( Matches ) ):
-        return Word_Count <= Max_Noise_Words
-
-    return any( Matches ) and Word_Count <= Max_Mixed_Noise_Words
-
-
-#---------------------------------------------------------------------------------------------------------------#
-# Drop noise blocks
-# Returns new list of paragraphs
-#---------------------------------------------------------------------------------------------------------------#
-def Filter_Paragraphs( Paragraphs : list[ dict[ str, Any ] ], Noise_Tags : list[ str ] ) -> list[ dict[ str, Any ] ]:
-
-    return [ Paragraph for Paragraph in Paragraphs if ( not Is_Noise( Paragraph[ "Text" ], Noise_Tags ) ) ]
-
-
-#---------------------------------------------------------------------------------------------------------------#
 # Build the finished transcript: a metadata table, then the paragraphs
 # - Timestamps go at the start and at each speaker change
 # - If the captions don't mark speakers, every paragraph gets one
@@ -274,7 +241,6 @@ def Build_Transcript(
         Settings[ "max_chars" ]
     )
     Paragraphs = Merge_Fragments( Paragraphs, Settings[ "max_chars" ] )
-    Paragraphs = Filter_Paragraphs( Paragraphs, Config[ "cleanup" ][ "noise_tags" ] )
 
     Output_Lines = [
         "",
